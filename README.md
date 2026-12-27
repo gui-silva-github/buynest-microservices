@@ -14,15 +14,38 @@ Cada serviço usa a arquitetura que o seu problema pede.
 ![RabbitMQ](https://img.shields.io/badge/RabbitMQ-4-FF6600?logo=rabbitmq&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 
-<img src="docs/demo.gif" alt="Demonstração do BuyNest: da entrada ao pedido confirmado" width="880">
-
-[Telas](#telas) · [Arquitetura](#2-arquitetura) · [Decisões](#3-decisões-e-o-que-elas-custam) · [Como rodar](#5-como-rodar) · [Testes](#8-testes)
+[Destaques](#destaques) · [Rodar em 3 comandos](#rodar-em-3-comandos) · [Telas](#telas) · [Arquitetura](#2-arquitetura) · [Decisões](#3-decisões-e-o-que-elas-custam) · [Testes](#8-testes)
 
 </div>
 
 ---
 
+## Destaques
+
+- **Saga com compensação**: se o estoque faltar ou o pagamento for recusado, o pedido é desfeito sozinho. [Ver o fluxo](#fluxo-de-um-pedido)
+- **Mensagem não se perde nem se repete**: Outbox para publicar, Inbox para consumir. [Ver como](#como-uma-mensagem-não-se-perde)
+- **Isolamento entre empresas em duas barreiras**: filtro no EF Core e Row-Level Security no PostgreSQL. [Ver as camadas](#isolamento-entre-empresas)
+- **Cobrança protegida contra repetição**: chave de idempotência, webhook assinado e reconciliação. [Ver o pagamento](#7-pagamentos)
+- **Tela ao vivo**: cada passo do pedido chega por SignalR, sem recarregar a página.
+
+## Rodar em 3 comandos
+
+Com o Docker instalado:
+
+```bash
+git clone https://github.com/gui-silva-github/buynest-microservices.git && cd buynest-microservices
+./scripts/generate-jwt-keys.sh
+docker compose --profile frontend up -d --build
+```
+
+Abra http://localhost:3000 e clique em **Cadastre sua empresa**. Portas, modo debug e observabilidade estão em
+[Como rodar](#5-como-rodar).
+
 ## Telas
+
+<details>
+<summary><b>Ver as 14 telas do backoffice</b></summary>
+<br>
 
 <table>
   <tr>
@@ -97,6 +120,8 @@ Cada serviço usa a arquitetura que o seu problema pede.
 
 <img src="docs/demo.gif" alt="Demonstração do BuyNest: da entrada ao pedido confirmado" width="880">
 
+</details>
+
 ## Sumário
 
 1. [O que o sistema faz](#1-o-que-o-sistema-faz)
@@ -127,7 +152,45 @@ Cada serviço usa a arquitetura que o seu problema pede.
 
 ## 2. Arquitetura
 
-<div align="center"><img width="350" height="350" alt="Captura de tela de 2026-12-27 03-56-08" src="https://github.com/gui-silva-github/buynest/blob/main/docs/design-system.png" /></div>
+```mermaid
+flowchart TB
+    web["Backoffice<br/>React 19"]
+    gw["API Gateway<br/>Ocelot :5000"]
+
+    subgraph servicos["Microsserviços .NET 10"]
+        direction LR
+        identity["Identity<br/>:5001"]
+        catalog["Catalog<br/>:5002"]
+        inventory["Inventory<br/>:5003"]
+        ordering["Ordering + saga<br/>:5004"]
+        payment["Payment<br/>:5005"]
+    end
+
+    mq{{"RabbitMQ"}}
+    pg[("PostgreSQL<br/>um banco por serviço")]
+    redis[("Redis")]
+    stripe["Stripe ou simulador"]
+
+    web -->|"HTTP e WebSocket"| gw
+    gw --> servicos
+    ordering -->|"HTTP: preço oficial"| catalog
+    catalog <-.-> mq
+    inventory <-.-> mq
+    ordering <-.-> mq
+    payment <-.-> mq
+    servicos --> pg
+    catalog -->|"cache"| redis
+    ordering -->|"backplane do SignalR"| redis
+    payment -->|"HTTP + Polly"| stripe
+```
+
+Linha cheia é chamada direta; linha tracejada é mensagem.
+
+<details>
+<summary>Ver o diagrama detalhado</summary>
+<br>
+<div align="center"><img src="docs/design-system.png" alt="Diagrama detalhado da arquitetura do BuyNest" width="700"></div>
+</details>
 
 Pense em uma praça de alimentação: o **gateway** é a entrada única, cada **serviço** é um restaurante com a própria
 cozinha e a própria despensa, e o **RabbitMQ** é o painel de senhas. Quem pede não fica parado no balcão.
@@ -151,14 +214,59 @@ WebSocket. Três regras valem para o sistema inteiro:
 
 ### Fluxo de um pedido
 
+```mermaid
+sequenceDiagram
+    autonumber
+    actor U as Backoffice
+    participant O as Ordering
+    participant S as Saga
+    participant I as Inventory
+    participant P as Payment
+
+    U->>O: POST /api/orders
+    Note over O: busca o preço oficial no Catalog
+    O-->>U: 202 Accepted (Pendente)
+    O-)S: OrderSubmitted
+    S-)I: ReserveStock
+
+    alt Falta estoque
+        I-)S: StockReservationFailed
+        S-)O: OrderCancelled
+    else Estoque reservado
+        I-)S: StockReserved
+        S-)P: RequestPayment
+        Note over P: cobra no provedor
+        alt Pagamento aprovado
+            P-)S: PaymentApproved
+            S-)I: ConfirmStock
+            S-)O: OrderConfirmed
+        else Pagamento recusado
+            P-)S: PaymentRejected
+            S-)I: ReleaseStock (compensação)
+            S-)O: OrderCancelled
+        end
+    end
+
+    O-)U: SignalR atualiza a tela a cada passo
 ```
-POST /api/orders  → 202 Accepted (pedido "Pendente")
-   Ordering - OrderSubmitted ──► Saga - ReserveStock ──► Inventory
-                                    ◄── StockReserved -
-                                - RequestPayment ──► Payment ──► Provedor (HTTP + Polly)
-                                    ◄── PaymentApproved - ⇒ ConfirmStock + OrderConfirmed
-                                    ◄── PaymentRejected - ⇒ ReleaseStock + OrderCancelled  (compensação)
-   Ordering - SignalR ──► o backoffice atualiza a tela sozinho
+
+A saga roda dentro do Ordering e guarda uma linha por pedido. Estes são os estados possíveis:
+
+```mermaid
+stateDiagram-v2
+    direction LR
+    state "Reservando estoque" as ReservingStock
+    state "Aguardando pagamento" as AwaitingPayment
+    state "Concluído" as Completed
+    state "Cancelado" as Cancelled
+
+    [*] --> ReservingStock: pedido criado
+    ReservingStock --> AwaitingPayment: estoque reservado
+    ReservingStock --> Cancelled: sem estoque ou 5 min sem resposta
+    AwaitingPayment --> Completed: pagamento aprovado
+    AwaitingPayment --> Cancelled: pagamento recusado
+    Completed --> [*]
+    Cancelled --> [*]
 ```
 
 Se faltar estoque ou o pagamento for recusado, a saga **compensa**: devolve a reserva e cancela o pedido. Se o Inventory
@@ -169,6 +277,47 @@ a mesma chave com outro carrinho recebe `409`.
 
 Dois detalhes da ordem dos passos: o estoque vem **antes** da cobrança porque devolver uma reserva é fácil, e devolver
 dinheiro já é outra operação. A cobrança é o ponto sem volta: antes dela a saga desfaz, depois dela insiste.
+
+### Como uma mensagem não se perde
+
+Gravar no banco e publicar na fila são duas operações: se o serviço cair entre elas, o pedido existiria sem ninguém
+saber. Com a **Outbox**, a mensagem é gravada na mesma transação do dado e enviada depois. Com a **Inbox**, quem recebe
+anota o que já processou e ignora repetições.
+
+```mermaid
+flowchart LR
+    subgraph origem["Quem publica"]
+        direction TB
+        uc["Caso de uso"] --> tx[("Uma transação:<br/>dado + Outbox")]
+        tx --> env["Envio em segundo plano"]
+    end
+    env --> mq{{"RabbitMQ"}}
+    subgraph destino["Quem consome"]
+        direction TB
+        inbox{"Já está<br/>na Inbox?"}
+        inbox -->|"sim"| skip["Ignora"]
+        inbox -->|"não"| tx2[("Uma transação:<br/>efeito + Inbox")]
+    end
+    mq --> inbox
+```
+
+Se o consumo falhar, há mais três tentativas (0,2 s, 1 s e 3 s) antes de a mensagem ir para a fila de erro.
+
+### Isolamento entre empresas
+
+O identificador da empresa vem do **token**, nunca do corpo da requisição, e passa por duas barreiras:
+
+```mermaid
+flowchart LR
+    req["Requisição<br/>com JWT"] --> ctx["Empresa lida<br/>do token"]
+    ctx --> ef["1. Filtro global<br/>do EF Core"]
+    ef --> rls["2. Row-Level Security<br/>do PostgreSQL"]
+    rls --> rows[("Só as linhas<br/>da empresa")]
+```
+
+A segunda barreira vale até para SQL escrito à mão que esqueça o filtro. Ela protege as tabelas de Catalog, Inventory,
+Ordering e Payment. Consumidores de fila e tarefas agendadas não têm token e enxergam todas as empresas, por isso exigem
+cuidado extra no código.
 
 ### Sessão e segurança
 
@@ -201,7 +350,7 @@ Não existe arquitetura melhor, existe a melhor para o contexto. Estas são as d
 | 5 | Saga orquestrada | Consistência sem transação distribuída | Estados intermediários visíveis |
 | 6 | Outbox e Inbox | Evento não se perde nem se repete | Três tabelas a mais por banco |
 | 7 | Concorrência otimista | A última unidade não é vendida duas vezes | Quem perde a corrida tenta de novo |
-| 8 | Tenant no JWT + filtro global | Uma empresa não vê dados de outra | Cuidado extra onde não há token |
+| 8 | Tenant no JWT + filtro global + Row-Level Security | Uma empresa não vê dados de outra | Cuidado extra onde não há token |
 | 9 | Cache só da primeira página | A tela mais aberta responde rápido | Invalidar a cada escrita |
 | 10 | Provedor de pagamento por Strategy | Desenvolver sem conta no Stripe | Manter um simulador fiel |
 | 11 | Webhook mais reconciliação | Pix e 3D Secure terminam fora da requisição | Dois caminhos que podem competir |
@@ -333,6 +482,25 @@ O provedor é escolhido por configuração (`PaymentGateway:Provider`):
 | `Fake` (padrão) | desenvolvimento offline | falha 25% das chamadas (exercita o Polly), recusa valores acima de R$ 5.000 e cartões "Declined" |
 | `Stripe` | integração real em **modo teste** | cria um **PaymentIntent** e recebe o resultado por **webhook assinado** |
 
+Cartão costuma ter resposta na hora. Pix e 3D Secure dependem do cliente, então o pagamento fica **pendente** e dois
+caminhos podem concluí-lo:
+
+```mermaid
+flowchart TD
+    rp["RequestPayment"] --> charge["Cobra no provedor"]
+    charge -->|"aprovado"| ok["PaymentApproved"]
+    charge -->|"recusado"| no["PaymentRejected"]
+    charge -->|"Pix ou 3D Secure"| pend["Pendente"]
+    pend --> wh["Webhook assinado<br/>do Stripe"]
+    pend --> rec["Reconciliação<br/>a cada 30 s"]
+    wh --> dec{"Resultado"}
+    rec --> dec
+    dec -->|"pago"| ok
+    dec -->|"recusado ou 30 min sem pagar"| no
+```
+
+Se os dois chegarem juntos, a concorrência otimista deixa só um gravar.
+
 Garantias:
 
 - O número do cartão **nunca** passa pelo backend: o frontend envia só um `PaymentMethod` (`pm_...`).
@@ -358,7 +526,15 @@ O `stripe-cli` encaminha os eventos para `gateway:8080/api/payments/webhooks/str
 
 ## 8. Testes
 
-Estratégia, policies por camada, plano de casos, métricas e quality gates.
+| Camada | O que cobre | Ferramentas |
+|---|---|---|
+| Unidade (backend) | Domínio, saga e regras de arquitetura | xUnit, MassTransit Test Harness |
+| Integração | Comportamento com um PostgreSQL de verdade | Testcontainers |
+| Componente (frontend) | Componentes, sessão e utilitários | Vitest, Testing Library |
+| Ponta a ponta | O sistema pelo navegador | Playwright |
+
+O [CI](.github/workflows) roda build, lint e testes do backend e do frontend e o build das imagens Docker a cada push na
+`main` e a cada PR. O Playwright fica de fora e é executado localmente.
 
 ```bash
 cd backend  && dotnet test Buynest.slnx    # unidade (domínio, saga, arquitetura) e integração (requer o Docker)
@@ -391,6 +567,9 @@ buynest-microservices/
 │  ├─ src/{api,auth,components,contexts,hooks,i18n,pages,realtime,routes,types,utils}
 │  ├─ e2e/
 │  └─ Dockerfile + nginx.conf
+├─ docs/                           # GIF de demonstração e diagrama detalhado
+├─ scripts/                        # geração das chaves do JWT
+├─ .github/workflows/              # CI
 ├─ docker-compose.yml              # sistema completo
 └─ docker-compose.infra.yml        # apenas Postgres, RabbitMQ e Redis
 ```
@@ -409,7 +588,8 @@ buynest-microservices/
 
 <div align="center">
 
-_Histórico da v.1_
+_Histórico da v.1, desenvolvida em repositório privado_
+
 <img width="1000" height="200" alt="Captura de tela de 2026-12-27 04-34-50" src="https://github.com/user-attachments/assets/9b43c77f-c360-4044-adc2-8c58e4b95018" />
 <img width="1000" height="200" alt="Captura de tela de 2026-12-27 04-36-09" src="https://github.com/user-attachments/assets/20f054d1-26ab-489c-ab2b-21bb6be112bd" />
 <img width="1000" height="200" alt="Captura de tela de 2026-12-27 04-36-43" src="https://github.com/user-attachments/assets/cf4d7cb0-7b60-4dbb-bc02-33ec8606b3c3" />
