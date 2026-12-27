@@ -1,0 +1,18 @@
+# .NET
+**/bin/
+**/obj/
+.vs/
+*.user
+TestResults/
+# Node
+node_modules/
+dist/
+storybook-static/
+playwright-report/
+test-results/
+# Env
+.env
+.env.local
+
+# Capturas originais: só as de nome fixo (login.png, dashboard.png...) vão para o repositório
+docs/screenshots/20*.png

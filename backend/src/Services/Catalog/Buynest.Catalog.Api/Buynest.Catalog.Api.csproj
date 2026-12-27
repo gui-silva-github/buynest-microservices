@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+    <!-- API: só HTTP (Controllers = Facade). Toda regra está em Application/Domain. -->
+    <ItemGroup>
+        <!-- só para o "dotnet ef" gerar migrations; não vai para a publicação -->
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Design" PrivateAssets="all" />
+    </ItemGroup>
+    <ItemGroup>
+        <ProjectReference Include="..\Buynest.Catalog.Infrastructure\Buynest.Catalog.Infrastructure.csproj" />
+    </ItemGroup>
+</Project>

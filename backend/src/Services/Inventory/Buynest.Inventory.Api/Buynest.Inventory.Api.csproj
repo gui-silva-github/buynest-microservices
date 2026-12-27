@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+    <ItemGroup>
+        <!-- só para o "dotnet ef" gerar migrations; não vai para a publicação -->
+        <PackageReference Include="Microsoft.EntityFrameworkCore.Design" PrivateAssets="all" />
+    </ItemGroup>
+    <ItemGroup>
+        <ProjectReference Include="..\..\..\BuildingBlocks\Buynest.BuildingBlocks\Buynest.BuildingBlocks.csproj" />
+    </ItemGroup>
+</Project>

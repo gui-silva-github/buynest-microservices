@@ -1,0 +1,63 @@
+using Microsoft.AspNetCore.HttpOverrides;
+using Ocelot.DependencyInjection;
+using Ocelot.Middleware;
+using Ocelot.Provider.Polly;
+using OpenTelemetry;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Configuration.AddJsonFile($"ocelot.{builder.Environment.EnvironmentName}.json", optional: false, reloadOnChange: true);
+
+var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? ["http://localhost:5173"];
+builder.Services.AddCors(o => o.AddDefaultPolicy(p => p
+    .WithOrigins(allowedOrigins)
+    .AllowAnyHeader()
+    .AllowAnyMethod()
+    .AllowCredentials()
+));
+
+// O front chega pelo nginx (Docker) ou pelo proxy do Vite (dev): o IP real vem no X-Forwarded-For.
+// ForwardLimit = 1 usa só o último IP, adicionado pelo proxy, e ignora valores forjados pelo cliente.
+builder.Services.Configure<ForwardedHeadersOptions>(o =>
+{
+    o.ForwardedHeaders = ForwardedHeaders.XForwardedFor;
+    o.ForwardLimit = 1;
+    o.KnownIPNetworks.Clear();
+    o.KnownProxies.Clear();
+});
+
+builder.Services.AddOcelot(builder.Configuration).AddPolly();
+
+builder.Services.AddHealthChecks();
+
+// O trace nasce aqui e segue pelos serviços. Repete o AddTelemetry do BuildingBlocks de propósito: referenciar aquele
+// projeto traria EF Core e MassTransit para o gateway.
+var telemetry = builder.Services.AddOpenTelemetry()
+    .ConfigureResource(r => r.AddService("buynest-gateway"))
+    .WithTracing(t => t.AddAspNetCoreInstrumentation().AddHttpClientInstrumentation());
+if (!string.IsNullOrWhiteSpace(builder.Configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
+    telemetry.UseOtlpExporter();
+
+var app = builder.Build();
+
+app.UseHealthChecks("/health"); // antes do Ocelot, que responderia 404 por não ter essa rota
+app.UseForwardedHeaders();
+
+// O rate limit do Ocelot identifica o cliente por um header (ClientIdHeader no ocelot.*.json).
+// O gateway preenche esse header com o IP do cliente, sempre sobrescrevendo, para que não dê para burlar o limite.
+// Sem isso, todos os clientes caem no mesmo "balde" e dividem o mesmo limite de requisições.
+const string RateLimitClientHeader = "Oc-Client";
+app.Use((context, next) =>
+{
+    context.Request.Headers[RateLimitClientHeader] = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+    return next(context);
+});
+
+app.UseCors();
+app.UseWebSockets();
+await app.UseOcelot();
+
+app.Run();
+
