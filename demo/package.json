@@ -1,0 +1,63 @@
+{
+  "name": "buynest-next",
+  "private": true,
+  "version": "1.0.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "typecheck": "next typegen && tsc --noEmit",
+    "i18n:check": "node scripts/check-i18n.mjs",
+    "test": "vitest run",
+    "test:db": "node --test scripts/test-db.mjs",
+    "e2e": "playwright test",
+    "db:start": "supabase start -x studio,imgproxy,vector,logflare,edge-runtime,storage-api,mailpit,postgres-meta,supavisor",
+    "db:stop": "supabase stop",
+    "env:local": "node scripts/local-env.mjs"
+  },
+  "dependencies": {
+    "@ant-design/cssinjs": "^2.2.0",
+    "@ant-design/icons": "^6.3.4",
+    "@ant-design/nextjs-registry": "^1.3.0",
+    "@stripe/cli": "^1.57.0",
+    "@stripe/react-stripe-js": "^8.0.1",
+    "@stripe/stripe-js": "^10.5.1",
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.121.0",
+    "@tanstack/react-query": "^5.108.10",
+    "antd": "^6.7.5",
+    "dayjs": "^1.11.23",
+    "formik": "^2.4.9",
+    "i18next": "^27.2.17",
+    "next": "^16.5.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-i18next": "^18.0.5",
+    "server-only": "^0.0.1",
+    "stripe": "^23.4.0",
+    "yup": "^1.7.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66",
+    "@testing-library/jest-dom": "^8.0.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.15",
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^16.5.3",
+    "jsdom": "^31.3.0",
+    "pg": "^8.23.1",
+    "supabase": "^3.8.0",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.2"
+  }
+}
