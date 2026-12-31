@@ -14,7 +14,7 @@ Cada serviço usa a arquitetura que o seu problema pede.
 ![RabbitMQ](https://img.shields.io/badge/RabbitMQ-4-FF6600?logo=rabbitmq&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
 
-[Destaques](#destaques) · [Rodar em 3 comandos](#rodar-em-3-comandos) · [Telas](#telas) · [Arquitetura](#2-arquitetura) · [Decisões](#3-decisões-e-o-que-elas-custam) · [Testes](#8-testes)
+[Destaques](#destaques) · [Rodar em 3 comandos](#rodar-em-3-comandos) · [Demo](#demo-na-vercel) · [Telas](#telas) · [Arquitetura](#2-arquitetura) · [Decisões](#3-decisões-e-o-que-elas-custam) · [Testes](#8-testes)
 
 </div>
 
@@ -40,6 +40,23 @@ docker compose --profile frontend up -d --build
 
 Abra http://localhost:3000 e clique em **Cadastre sua empresa**. Portas, modo debug e observabilidade estão em
 [Como rodar](#5-como-rodar).
+
+## Demo na Vercel
+
+Cinco serviços, RabbitMQ e Redis não cabem em uma hospedagem gratuita. Por isso a pasta [demo/](demo) traz **o mesmo produto
+em um único app Next.js**, com Supabase e pagamentos em modo teste, para experimentar sem instalar nada.
+
+| | Projeto principal | Demo |
+|---|---|---|
+| **Onde** | `backend/` e `frontend/` | [`demo/`](demo) |
+| **Objetivo** | Mostrar a arquitetura de microsserviços | Mostrar o produto funcionando |
+| **Backend** | 5 serviços .NET e gateway | API do Next.js e funções SQL |
+| **Pedido** | Saga com mensagens no RabbitMQ | Transação única no PostgreSQL |
+| **Tempo real** | SignalR | Supabase Realtime |
+| **Isolamento entre empresas** | Filtro no EF Core e RLS | RLS |
+
+A demo **não executa os microsserviços**: ela é uma implementação separada, com as mesmas telas e regras de negócio. Como rodar e
+publicar está no [README da demo](demo/README.md).
 
 ## Telas
 
@@ -534,7 +551,8 @@ O `stripe-cli` encaminha os eventos para `gateway:8080/api/payments/webhooks/str
 | Ponta a ponta | O sistema pelo navegador | Playwright |
 
 O [CI](.github/workflows) roda build, lint e testes do backend e do frontend e o build das imagens Docker a cada push na
-`main` e a cada PR. O Playwright fica de fora e é executado localmente.
+`main` e a cada PR. O Playwright fica de fora e é executado localmente. A [demo](demo/README.md#testes) tem testes e workflow
+próprios, que só rodam quando ela muda.
 
 ```bash
 cd backend  && dotnet test Buynest.slnx    # unidade (domínio, saga, arquitetura) e integração (requer o Docker)
@@ -567,6 +585,7 @@ buynest-microservices/
 │  ├─ src/{api,auth,components,contexts,hooks,i18n,pages,realtime,routes,types,utils}
 │  ├─ e2e/
 │  └─ Dockerfile + nginx.conf
+├─ demo/                           # versão em Next.js + Supabase, publicada na Vercel
 ├─ docs/                           # GIF de demonstração e diagrama detalhado
 ├─ scripts/                        # geração das chaves do JWT
 ├─ .github/workflows/              # CI
